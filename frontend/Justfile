@@ -1,8 +1,12 @@
 # Browser assets compile independently of provider credentials and the blueprint.
 build:
     node --check src/app.js
-    @mkdir -p dist
+    @mkdir -p dist/assets/brand dist/assets/editorial dist/assets/fonts
     @cp src/index.html src/styles.css src/app.js dist/
+    @cp src/assets/brand/riverseat-logo-horizontal.svg src/assets/brand/favicon.svg src/assets/brand/favicon-16.png src/assets/brand/favicon-32.png src/assets/brand/favicon-64.png dist/assets/brand/
+    @cp src/assets/editorial/fund-hero.webp src/assets/editorial/player-01.webp src/assets/editorial/player-02.webp src/assets/editorial/player-03.webp dist/assets/editorial/
+    @cp src/assets/fonts/ibm-plex-mono-400-latin.woff2 src/assets/fonts/ibm-plex-mono-600-latin.woff2 src/assets/fonts/ibm-plex-mono-700-latin.woff2 src/assets/fonts/inter-latin.woff2 src/assets/fonts/space-grotesk-latin.woff2 dist/assets/fonts/
+    @cp src/assets/fonts/ibm-plex-mono-OFL.txt src/assets/fonts/inter-OFL.txt src/assets/fonts/space-grotesk-OFL.txt dist/assets/fonts/
 
 test: build
     node --test test/*.test.mjs

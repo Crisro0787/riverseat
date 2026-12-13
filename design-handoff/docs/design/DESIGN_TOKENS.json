@@ -1,0 +1,86 @@
+{
+  "version": "1.0",
+  "color": {
+    "canvas": "#0A0D12",
+    "surface": "#121720",
+    "elevated": "#1A212C",
+    "border": "#242C38",
+    "brand": "#82A8FF",
+    "text": "#F3F5F7",
+    "muted": "#A1AAB9",
+    "confirmed": "#45D5A0",
+    "failed": "#F07880",
+    "pending": "#E7B86B",
+    "borderStrong": "#343D4A",
+    "disabled": "#77818F"
+  },
+  "typography": {
+    "families": {
+      "display": "Space Grotesk",
+      "body": "Inter",
+      "financial": "IBM Plex Mono"
+    },
+    "sizePx": {
+      "display": 48,
+      "pageTitle": 32,
+      "financial": 28,
+      "sectionTitle": 20,
+      "cardTitle": 16,
+      "body": 14,
+      "metadata": 12
+    }
+  },
+  "layout": {
+    "maxWidthPx": 1440,
+    "desktopColumns": 12,
+    "outerMarginPx": [
+      32,
+      48
+    ],
+    "sectionGapPx": [
+      32,
+      48
+    ],
+    "cardPaddingPx": 24,
+    "navHeightPx": 72,
+    "borderPx": 1,
+    "spacingPx": [
+      4,
+      8,
+      12,
+      16,
+      24,
+      32,
+      48,
+      64
+    ],
+    "radiusPx": {
+      "button": 6,
+      "card": 8,
+      "modal": 12
+    },
+    "qaViewportPx": [
+      {
+        "width": 1440,
+        "height": 900
+      },
+      {
+        "width": 1280
+      },
+      {
+        "width": 768
+      },
+      {
+        "width": 390
+      }
+    ]
+  },
+  "motionMs": {
+    "hover": 150,
+    "button": 150,
+    "panel": 220,
+    "modal": 250,
+    "confirmation": 350,
+    "view": 200
+  }
+}

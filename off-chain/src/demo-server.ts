@@ -8,11 +8,24 @@ import { hasBundledBlueprint } from "./abi.js";
 load({ path: [".env.local", ".env", "../.env"], override: false });
 const api = new DemoApi(demoConfig(process.env), hasBundledBlueprint());
 const root = resolve(process.argv[2] ?? "dist");
-const staticFiles: Record<string, string> = {
-  "/": "index.html", "/app.js": "app.js", "/styles.css": "styles.css",
-};
-const types: Record<string, string> = {
-  "index.html": "text/html; charset=utf-8", "app.js": "text/javascript; charset=utf-8", "styles.css": "text/css; charset=utf-8",
+const staticFiles: Record<string, readonly [file: string, contentType: string]> = {
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/styles.css": ["styles.css", "text/css; charset=utf-8"],
+  "/assets/brand/riverseat-logo-horizontal.svg": ["assets/brand/riverseat-logo-horizontal.svg", "image/svg+xml"],
+  "/assets/brand/favicon.svg": ["assets/brand/favicon.svg", "image/svg+xml"],
+  "/assets/brand/favicon-16.png": ["assets/brand/favicon-16.png", "image/png"],
+  "/assets/brand/favicon-32.png": ["assets/brand/favicon-32.png", "image/png"],
+  "/assets/brand/favicon-64.png": ["assets/brand/favicon-64.png", "image/png"],
+  "/assets/editorial/fund-hero.webp": ["assets/editorial/fund-hero.webp", "image/webp"],
+  "/assets/editorial/player-01.webp": ["assets/editorial/player-01.webp", "image/webp"],
+  "/assets/editorial/player-02.webp": ["assets/editorial/player-02.webp", "image/webp"],
+  "/assets/editorial/player-03.webp": ["assets/editorial/player-03.webp", "image/webp"],
+  "/assets/fonts/ibm-plex-mono-400-latin.woff2": ["assets/fonts/ibm-plex-mono-400-latin.woff2", "font/woff2"],
+  "/assets/fonts/ibm-plex-mono-600-latin.woff2": ["assets/fonts/ibm-plex-mono-600-latin.woff2", "font/woff2"],
+  "/assets/fonts/ibm-plex-mono-700-latin.woff2": ["assets/fonts/ibm-plex-mono-700-latin.woff2", "font/woff2"],
+  "/assets/fonts/inter-latin.woff2": ["assets/fonts/inter-latin.woff2", "font/woff2"],
+  "/assets/fonts/space-grotesk-latin.woff2": ["assets/fonts/space-grotesk-latin.woff2", "font/woff2"],
 };
 const port = Number(process.env.FRONTEND_PORT || 4173);
 const server = createServer(async (req, res) => {
@@ -28,9 +41,9 @@ const server = createServer(async (req, res) => {
       throw new RequestError("This demo is served on loopback.", 403);
     }
     if (req.method === "GET" && Object.hasOwn(staticFiles, url.pathname)) {
-      const file = staticFiles[url.pathname];
+      const [file, contentType] = staticFiles[url.pathname];
       const body = await readFile(resolve(root, file));
-      res.writeHead(200, { "Content-Type": types[file] });
+      res.writeHead(200, { "Content-Type": contentType });
       res.end(body);
       return;
     }
