@@ -1,3 +1,4 @@
+use aiken/builtin.{serialise_data, sha2_256}
 use aiken/collection/list
 use aiken/collection/pairs
 use aiken/interval
@@ -12,13 +13,31 @@ use riverseat/types.{
   Deployment, Fund, Funding, MintShares, Offer, Publish, Refund, StateAction,
 }
 
-validator offer_asset(state_address: Address, deployment: Deployment) {
+// The output allowance includes the ledger's 160-byte UTxO overhead,
+// address, value (ADA + marker + payment), and CBOR framing.
+const max_state_datum_bytes = 768
+
+const state_output_allowance = 512
+
+validator offer_asset(
+  state_address: Address,
+  deployment: Deployment,
+  coins_per_utxo_byte: Int,
+) {
   mint(action: AssetAction, policy: PolicyId, tx: Transaction) {
     let own_mint = assets.restricted_to(tx.mint, [policy])
     expect rules.units(tx.mint, deployment.payment) == 0
     when action is {
       Publish { seed } ->
-        publish(tx, state_address, deployment, policy, seed, own_mint)
+        publish(
+          tx,
+          state_address,
+          deployment,
+          coins_per_utxo_byte,
+          policy,
+          seed,
+          own_mint,
+        )
       _ -> {
         expect [candidate] = list.filter(
           tx.inputs,
@@ -69,6 +88,7 @@ fn publish(
   tx: Transaction,
   state_address: Address,
   deployment: Deployment,
+  coins_per_utxo_byte: Int,
   policy: PolicyId,
   seed: OutputReference,
   own_mint: assets.Assets,
@@ -106,7 +126,25 @@ fn publish(
     terms.offered > 0,
     terms.offered <= rules.basis_points,
     terms.offered * rules.funding_per_share(terms) <= rules.max_asset_quantity,
-    terms.deposit > 0,
+    coins_per_utxo_byte > 0,
+    terms.deposit >= coins_per_utxo_byte * (
+      max_state_datum_bytes + state_output_allowance
+    ),
+    terms.deposit <= rules.max_asset_quantity,
+    bytearray.length(
+      serialise_data(
+        Offer {
+          ..offer,
+          outstanding: terms.offered,
+          phase: Certified {
+            gross_prize: rules.max_asset_quantity,
+            unit_prize: rules.max_asset_quantity / rules.basis_points,
+          },
+        },
+      ),
+    ) <= max_state_datum_bytes,
+    schedule.funding_close >= 0,
+    schedule.certification <= 9_007_199_254_740_991,
     schedule.funding_close < schedule.tournament_start,
     schedule.tournament_start < schedule.break_start,
     schedule.break_start < schedule.break_end,
@@ -150,7 +188,14 @@ fn publication_tx(state: Offer) -> Transaction {
 }
 
 fn check(action: AssetAction, tx: Transaction) -> Bool {
-  offer_asset.mint(f.state_address(), f.deployment(), action, f.policy, tx)
+  offer_asset.mint(
+    f.state_address(),
+    f.deployment(),
+    4_310,
+    action,
+    f.policy,
+    tx,
+  )
 }
 
 test publish_consumes_signed_seed() {
@@ -308,4 +353,37 @@ test cannot_burn_marker_with_refund_liability() fail {
   let state = f.offer(Cancelled, 1)
   let tx = f.spend(state, Close)
   check(BurnMarker, Transaction { ..tx, mint: f.marker(state, -1) })
+}
+
+test publish_accepts_exact_lifecycle_deposit_floor() {
+  let state = f.offer(Funding, 0)
+  let terms = state.terms
+  let bounded = Offer {
+    ..state,
+    terms: types.Terms { ..terms, deposit: 5_516_800 },
+  }
+  check(Publish(f.reference(0)), publication_tx(bounded))
+}
+
+test publish_rejects_deposit_below_lifecycle_floor() fail {
+  let state = f.offer(Funding, 0)
+  let terms = state.terms
+  let bounded = Offer {
+    ..state,
+    terms: types.Terms { ..terms, deposit: 5_516_799 },
+  }
+  check(Publish(f.reference(0)), publication_tx(bounded))
+}
+
+// The same two CBOR digests are asserted by the MeshJS deployment fixture.
+test aiken_encoding_matches_deployment_fixture() {
+  let state = f.offer(Funding, 0)
+  let action = Fund {
+    quantity: 2,
+    backer: address.from_verification_key(f.player),
+  }
+  and {
+    sha2_256(serialise_data(state)) == #"cbe3da16dd84ced1b73e08f05c93e9da6278009a694a2be918ff25d854758dd6",
+    sha2_256(serialise_data(action)) == #"eedadae49059a24e5d2c91874c007b27b06472952f5e262488002aa13b602eb6",
+  }
 }

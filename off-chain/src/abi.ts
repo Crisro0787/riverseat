@@ -8,14 +8,17 @@ import { bundledBlueprint } from "./blueprint.generated.js";
 
 export type AssetId = { policy: string; name: string };
 export type OutRef = { txHash: string; outputIndex: number };
-export type Deployment = {
+type DeploymentTerms = {
   operator: string; treasury: string; payment: AssetId; primaryBps: bigint; secondaryBps: bigint;
 };
+export type Deployment = DeploymentTerms & { coinsPerUtxoByte: bigint };
+export const MAX_STATE_DATUM_BYTES = 768;
+export const STATE_OUTPUT_WITH_OVERHEAD_BYTES = 1280n;
 export type Schedule = {
   fundingClose: bigint; tournamentStart: bigint; breakStart: bigint; breakEnd: bigint; certification: bigint;
 };
 export type OfferTerms = {
-  version: bigint; marker: AssetId; player: string; playerPayout: string; deployment: Deployment;
+  version: bigint; marker: AssetId; player: string; playerPayout: string; deployment: DeploymentTerms;
   buyIn: bigint; markupBps: bigint; offered: bigint; schedule: Schedule; deposit: bigint;
 };
 export type Phase =
@@ -103,7 +106,7 @@ function assetData(asset: AssetId): Data {
   return mConStr(0, [hex(asset.policy, 28), hex(asset.name, 0, 32)]);
 }
 
-export function deploymentData(deployment: Deployment): Data {
+export function deploymentData(deployment: DeploymentTerms): Data {
   return mConStr(0, [
     hex(deployment.operator, 28), addressData(deployment.treasury), assetData(deployment.payment),
     deployment.primaryBps, deployment.secondaryBps,
@@ -211,13 +214,17 @@ export function deriveScripts(network: NetworkInput, deployment: Deployment, blu
     }
     return entry.compiledCode;
   };
+  if (deployment.coinsPerUtxoByte <= 0n ||
+      deployment.coinsPerUtxoByte > 9_223_372_036_854_775_807n / STATE_OUTPUT_WITH_OVERHEAD_BYTES) {
+    throw new Error("Invalid deployment coins-per-UTxO-byte ceiling.");
+  }
   const state = { version: LANGUAGE_VERSION, code: read("offer_state.offer_state.spend", []) };
   const stateAddress = builder.scriptAddress(state);
   const asset = {
     version: LANGUAGE_VERSION,
     code: applyParamsToScript(
-      read("offer_asset.offer_asset.mint", ["state_address", "deployment"]),
-      [addressData(stateAddress), deploymentData(deployment)],
+      read("offer_asset.offer_asset.mint", ["state_address", "deployment", "coins_per_utxo_byte"]),
+      [addressData(stateAddress), deploymentData(deployment), deployment.coinsPerUtxoByte],
     ),
   };
   const policy = resolveScriptHash(asset.code, LANGUAGE_VERSION);

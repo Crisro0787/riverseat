@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   customNetwork, DEFAULT_PROTOCOL_PARAMETERS, DEFAULT_V1_COST_MODEL_LIST, DEFAULT_V2_COST_MODEL_LIST,
@@ -6,7 +7,8 @@ import {
 } from "@meshsdk/core";
 import {
   ASSET_ACTIONS, bundledBlueprint, decodeOffer, deriveScripts, hasBundledBlueprint, LISTING_ACTIONS,
-  markerFor, PAYMENT_ROLES, refData, shareFor, STATE_ACTIONS, unit, type Deployment,
+  addressData, markerFor, offerData, PAYMENT_ROLES, refData, shareFor, stateAction, STATE_ACTIONS,
+  STATE_OUTPUT_WITH_OVERHEAD_BYTES, unit, type Deployment, type Offer,
 } from "./abi.js";
 import { publicTransactionError, RiverseatContract } from "./contract.js";
 import { fee, formatMockStablecoin, fundingUnit, principal, prizeUnit } from "./economics.js";
@@ -23,6 +25,7 @@ const deployment: Deployment = {
   operator: hashes.operator,
   treasury: address(hashes.player), // Deliberate address collision with principal/payout.
   payment: { policy: "aa".repeat(28), name: "555344" },
+  coinsPerUtxoByte: BigInt(DEFAULT_PROTOCOL_PARAMETERS.coinsPerUtxoSize),
   primaryBps: 100n,
   secondaryBps: 50n,
 };
@@ -77,6 +80,33 @@ describe("CIP-57 and value encoding", () => {
       ...v, parameters: v.parameters ? [...v.parameters].reverse() : undefined,
     })) };
     expect(() => deriveScripts(network, deployment, bad)).toThrow(/ABI/);
+  });
+
+  it.runIf(hasBundledBlueprint())("pins the applied deployment identity and the Aiken encoding fixture", () => {
+    const player = "22".repeat(28);
+    const payout = address(player);
+    const applied: Deployment = {
+      operator: "33".repeat(28), treasury: payout, payment: { policy: "66".repeat(28), name: "555344" },
+      primaryBps: 100n, secondaryBps: 50n, coinsPerUtxoByte: 4310n,
+    };
+    const { policy, stateAddress, listingAddress } = deriveScripts("preprod", applied);
+    expect({ policy, stateAddress, listingAddress }).toEqual({
+      policy: "04666ae838e593fb6c1aa11b0f02ae3b00f7f6721f880e67bf09762b",
+      stateAddress: "addr_test1wzxe9j4txslg9lvgmams3vwftyzlk5fggztp9t7z7xdf3eqpwg9cn",
+      listingAddress: "addr_test1wrqtsa2lmt22jcnrdv90nsjles36ffzrtnfcjtwhzex565cq8wxlw",
+    });
+    expect(deriveScripts("preprod", { ...applied, coinsPerUtxoByte: 4311n }).policy).not.toBe(policy);
+    const marker = markerFor("11".repeat(28), { txHash: "cc".repeat(32), outputIndex: 0 });
+    const offer: Offer = {
+      terms: {
+        ...publishTerms, version: 1n, marker, player, playerPayout: payout, deployment: applied, deposit: 5_516_800n,
+        schedule: { fundingClose: 100n, tournamentStart: 200n, breakStart: 300n, breakEnd: 400n, certification: 500n },
+      },
+      phase: { kind: "Funding" }, outstanding: 0n,
+    };
+    const hash = (cbor: string) => createHash("sha256").update(cbor, "hex").digest("hex");
+    expect(hash(serializeData(offerData(offer)))).toBe("cbe3da16dd84ced1b73e08f05c93e9da6278009a694a2be918ff25d854758dd6");
+    expect(hash(serializeData(stateAction("Fund", 2n, addressData(payout))))).toBe("eedadae49059a24e5d2c91874c007b27b06472952f5e262488002aa13b602eb6");
   });
 
   it("encodes the seed reference in the Aiken constructor representation", () => {
@@ -140,6 +170,7 @@ describe.skipIf(!hasBundledBlueprint())("Mesh construction with locally evaluate
     const player = open(hashes.player, 1, 10_000);
     const published = await player.contract.publish(player.seed, publishTerms);
     const state = find(published, "offer");
+    expect(state.value.lovelace).toBe(deployment.coinsPerUtxoByte * STATE_OUTPUT_WITH_OVERHEAD_BYTES);
     const metadata = decodeOffer(state.datum!.type === "inline" ? state.datum.data.content : "");
     expect(metadata.terms.marker).toEqual(markerFor(player.contract.scripts.policy, player.seed.input));
     expect(published.exUnits.steps).toBeGreaterThan(0n);
@@ -154,6 +185,21 @@ describe.skipIf(!hasBundledBlueprint())("Mesh construction with locally evaluate
     await expect(withoutStable.contract.fund(state, 1n)).rejects.toThrow(/stablecoin/);
     await expect(player.contract.publish(player.seed, { ...publishTerms, deposit: 1n })).rejects.toThrow(/minimum/);
   }, 30_000);
+
+  it("rejects an exact-value offer below the deployment floor in discovery and funding", async () => {
+    const player = open(hashes.player, 91, 10_000);
+    const published = await player.contract.publish(player.seed, publishTerms);
+    const state = find(published, "offer");
+    const offer = decodeOffer(state.datum!.data.content);
+    offer.terms.deposit -= 1n;
+    const below = {
+      ...state,
+      value: { ...state.value, lovelace: offer.terms.deposit },
+      datum: { type: "inline", data: { type: "CBOR", content: serializeData(offerData(offer)) } } as const,
+    };
+    expect(() => player.contract.readOffer(below)).toThrow(/deposit/);
+    await expect(player.contract.fund(below, 1n)).rejects.toThrow(/deposit/);
+  });
 
   it("builds and evaluates trades in both windows and operator settlement through final claim", async () => {
     const player = open(hashes.player, 11, 10_000);

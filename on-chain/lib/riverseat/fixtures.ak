@@ -80,7 +80,7 @@ pub fn offer(phase: Phase, outstanding: Int) -> Offer {
         break_end: 400,
         certification: 500,
       },
-      deposit: 5_000_000,
+      deposit: 5_516_800,
     },
     phase,
     outstanding,

@@ -52,6 +52,8 @@ export function demoConfig(env: NodeJS.ProcessEnv): DemoConfig {
   try { keyHash(treasury); } catch { missing.push("Testnet TREASURY_ADDRESS"); }
   const decimals = Number(read("PAYMENT_DECIMALS") || "6");
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 12) missing.push("PAYMENT_DECIMALS");
+  const coinsPerByte = read("STATE_COINS_PER_UTXO_BYTE");
+  if (!/^[0-9]{1,10}$/.test(coinsPerByte) || BigInt(coinsPerByte) === 0n) missing.push("STATE_COINS_PER_UTXO_BYTE");
   const primary = read("PRIMARY_FEE_BPS") || "100";
   const secondary = read("SECONDARY_FEE_BPS") || "50";
   const rate = (v: string) => /^\d{1,5}$/.test(v) && BigInt(v) <= 10_000n;
@@ -59,7 +61,7 @@ export function demoConfig(env: NodeJS.ProcessEnv): DemoConfig {
   return {
     provider, missing, network: provider?.kind === "yaci" ? "Local testnet" : "Preprod",
     decimals: Number.isInteger(decimals) && decimals >= 0 && decimals <= 12 ? decimals : 6,
-    deployment: missing.length ? undefined : { operator, treasury, payment, primaryBps: BigInt(primary), secondaryBps: BigInt(secondary) },
+    deployment: missing.length ? undefined : { operator, treasury, payment, primaryBps: BigInt(primary), secondaryBps: BigInt(secondary), coinsPerUtxoByte: BigInt(coinsPerByte) },
   };
 }
 
@@ -282,7 +284,11 @@ export class DemoApi {
     const { provider } = await this.connection();
     try {
       const tx = await provider.fetchTxInfo(hash);
-      if (tx.hash === hash && tx.block) return { status: tx.validContract === false ? "failed" : "confirmed" };
+      if (tx.hash === hash && tx.block) {
+        if (tx.validContract === true) return { status: "confirmed" };
+        if (tx.validContract === false) return { status: "failed" };
+        return { status: "included-unverified" };
+      }
     } catch { /* Indexing or a provider outage leaves the transaction pending. */ }
     return { status: "pending" };
   }

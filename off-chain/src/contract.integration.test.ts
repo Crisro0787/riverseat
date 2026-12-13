@@ -2,7 +2,7 @@ import {
   MeshWallet, minCoin, output, TxBuilder, validity, YaciProvider, type BuiltTx, type TxPart, type UTxO,
 } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
-import { hasBundledBlueprint, keyHash, shareFor, unit, type Schedule } from "./abi.js";
+import { hasBundledBlueprint, keyHash, shareFor, STATE_OUTPUT_WITH_OVERHEAD_BYTES, unit, type Schedule } from "./abi.js";
 import { RiverseatContract } from "./contract.js";
 import { resolveNetwork, topupOnDevnet, yaciStablecoinFixture } from "./node.js";
 
@@ -85,7 +85,7 @@ async function setup() {
   await poll(() => provider.fetchUTxOs(issue.txHash), (outputs) => outputs.length === issue.outputs.length, "mock stablecoin issuance");
   const deployment = {
     operator: keyHash(operator.address), treasury: issuer.address, payment: mock.payment,
-    primaryBps: 100n, secondaryBps: 50n,
+    primaryBps: 100n, secondaryBps: 50n, coinsPerUtxoByte: BigInt(params.coinsPerUtxoSize),
   };
   const stable = unit(mock.payment);
   const contract = (role: { wallet: MeshWallet }, now?: () => number) =>
@@ -186,7 +186,9 @@ async function setup() {
   async function publish(schedule: Schedule, offered = 10n, playerContract = contracts.player) {
     const seed = (await player.wallet.getUtxos()).find((utxo) => quantity(utxo, ada) > 20_000_000n);
     if (!seed) throw new Error("No suitable publication seed.");
-    const tx = await playerContract.publish(seed, { buyIn: 1_000_000n, markupBps: 12_500n, offered, schedule });
+    const deposit = deployment.coinsPerUtxoByte * STATE_OUTPUT_WITH_OVERHEAD_BYTES;
+    const tx = await playerContract.publish(seed, { buyIn: 1_000_000n, markupBps: 12_500n, offered, schedule, deposit });
+    expect(findOutput(tx, "offer").value[ada]).toBe(deposit);
     return tx;
   }
 

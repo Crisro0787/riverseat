@@ -14,6 +14,7 @@ const issuer = await (async () => {
   return { wallet, address: await wallet.getChangeAddress() };
 })();
 const base = {
+  STATE_COINS_PER_UTXO_BYTE: String(DEFAULT_PROTOCOL_PARAMETERS.coinsPerUtxoSize),
   PAYMENT_POLICY_ID: "ab".repeat(28), PAYMENT_ASSET_NAME: "555344", PAYMENT_DECIMALS: "6",
   TREASURY_ADDRESS: issuer.address, OPERATOR_KEY_HASH: keyHash(issuer.address),
   BLOCKFROST_PROJECT_ID: "preprodSyntheticTestCredential",
@@ -97,3 +98,25 @@ it.runIf(hasBundledBlueprint())("prepares real publication CBOR from verified CI
   expect(await api.transaction(submitted.hash)).toEqual({ status: "confirmed" });
   await expect(api.submit({ id: prepared.id, witness })).rejects.toMatchObject({ status: 409 });
 }, 30_000);
+
+it.each([
+  ["blockfrost", base],
+  ["demeter", { ...base, DEMETER_BLOCKFROST_URL: "https://example.test/api/v0" }],
+  ["yaci", { ...base, INDEXER_URL: "http://127.0.0.1:8080/api/v1/" }],
+])("requires positive execution evidence for %s", async (_kind, env) => {
+  const hash = "de".repeat(32);
+  const fetchTxInfo = vi.fn();
+  const provider = {
+    get: vi.fn(async (path) => path === "genesis"
+      ? { network_magic: 1, slot_length: 1 } : { slot: 10, time: 100 }),
+    fetchTxInfo,
+  } as unknown as ChainProvider;
+  const api = new DemoApi(demoConfig(env), true, () => provider);
+  fetchTxInfo.mockResolvedValueOnce({ hash, validContract: true })
+    .mockResolvedValueOnce({ hash, block: "indexed" })
+    .mockResolvedValueOnce({ hash, block: "indexed", validContract: false })
+    .mockResolvedValueOnce({ hash, block: "indexed", validContract: true });
+  for (const status of ["pending", "included-unverified", "failed", "confirmed"]) {
+    await expect(api.transaction(hash)).resolves.toEqual({ status });
+  }
+});

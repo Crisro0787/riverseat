@@ -76,3 +76,33 @@ test("stablecoin and ADA formatting preserves base-unit precision", async () => 
   assert.equal(vm.runInContext('decimal("1", 6)', context), "0.000001");
   assert.equal(vm.runInContext('decimal("1750000", 6)', context), "1.75");
 });
+
+test("block inclusion without verified execution never creates a settlement receipt", async () => {
+  const { context, notice } = await browser("#settle");
+  const hash = "a".repeat(64);
+  let execution = "included-unverified";
+  context.setTimeout = (resume) => resume();
+  context.fetch = async (path) => ({
+    ok: true,
+    json: async () => path === "/api/tx/" + hash
+      ? { status: execution }
+      : { network: "Preprod", ready: false, decimals: 6 },
+  });
+
+  const trackResult = () => vm.runInContext(`track({ hash: "${hash}", status: "submitted" }, "claim", {
+    offer: demoSettled, name: "claim", quantity: 1n, network: "Preprod", wallet: null, calculated: 1850000n,
+  })`, context);
+  await trackResult();
+  assert.match(notice.textContent, /Execution remains unverified/);
+  assert.equal(vm.runInContext("state.settleReceipt", context), undefined);
+
+  execution = "failed";
+  await trackResult();
+  assert.match(notice.textContent, /failed script transaction/);
+  assert.equal(vm.runInContext("state.settleReceipt", context), undefined);
+
+  execution = "confirmed";
+  await trackResult();
+  assert.match(notice.textContent, /Transaction confirmed/);
+  assert.equal(vm.runInContext("state.settleReceipt.hash", context), hash);
+});

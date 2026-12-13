@@ -760,6 +760,7 @@ async function track({ hash, status }, actionName, settlement = null) {
   const text = () => status === "unknown" ? "Submission status unknown. Checking " + trim(hash, 12) + "…" :
     "Transaction submitted · Pending confirmation · " + trim(hash, 12);
   result(text(), false, "pending");
+  let included = false;
   for (let i = 0; i < 30; i++) {
     await new Promise((resolve) => setTimeout(resolve, 3000));
     try {
@@ -781,13 +782,18 @@ async function track({ hash, status }, actionName, settlement = null) {
         }
         return;
       }
+      if (tx.status === "included-unverified" && !included) {
+        included = true;
+        result("Included in a block · Execution unverified · " + trim(hash, 12), false, "pending");
+      }
       if (tx.status === "failed") {
         result("The ledger reported a failed script transaction " + trim(hash, 12) + ".", true);
         return;
       }
     } catch { /* Pending state remains visible during indexer outages. */ }
   }
-  result((status === "unknown" ? "Submission status remains unknown" : "Confirmation is still pending") +
+  result((included ? "Included in a block · Execution remains unverified" :
+    status === "unknown" ? "Submission status remains unknown" : "Confirmation is still pending") +
     " · " + hash + ". Check the transaction on the configured test network before retrying.", false, "pending");
 }
 

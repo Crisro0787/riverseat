@@ -432,3 +432,58 @@ test withdrawal_cannot_mint_payment_asset() fail {
     Transaction { ..tx, mint: rules.asset_value(f.stable, 1) },
   )
 }
+
+test fill_rejects_reference_at_wrong_full_address() fail {
+  let state = f.offer(Active, 10)
+  let lot = f.listing(state)
+  let tx = fill_tx(state, lot)
+  let reference = f.state_input(state)
+  let output = reference.output
+  let changed_address = Address {
+    ..output.address,
+    stake_credential: Some(address.Inline(VerificationKey(f.seller))),
+  }
+  check(
+    lot,
+    buy(),
+    Transaction {
+      ..tx,
+      reference_inputs: [
+        transaction.Input {
+          ..reference,
+          output: transaction.Output { ..output, address: changed_address },
+        },
+      ],
+    },
+  )
+}
+
+test fill_rejects_payment_tag_from_wrong_source() fail {
+  let state = f.offer(Active, 10)
+  let lot = f.listing(state)
+  let tx = fill_tx(state, lot)
+  expect [shares, _, fee, deposit] = tx.outputs
+  let price = f.tagged(
+    f.reference(9),
+    SalePrice,
+    f.seller,
+    rules.asset_value(f.stable, 501),
+  )
+  check(
+    lot,
+    buy(),
+    Transaction { ..tx, outputs: [shares, price, fee, deposit] },
+  )
+}
+
+test fill_rejects_duplicate_source_and_role() fail {
+  let state = f.offer(Active, 10)
+  let lot = f.listing(state)
+  let tx = fill_tx(state, lot)
+  expect [shares, price, fee, deposit] = tx.outputs
+  check(
+    lot,
+    buy(),
+    Transaction { ..tx, outputs: [shares, price, price, fee, deposit] },
+  )
+}

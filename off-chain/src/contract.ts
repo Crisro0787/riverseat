@@ -5,7 +5,7 @@ import {
 } from "@meshsdk/core";
 import {
   addressData, assetAction, decodeListing, decodeOffer, deploymentData, deriveScripts, hex,
-  keyHash, listingAction, listingData, markerFor, offerData, paymentTag, refData, shareFor,
+  MAX_STATE_DATUM_BYTES, STATE_OUTPUT_WITH_OVERHEAD_BYTES, keyHash, listingAction, listingData, markerFor, offerData, paymentTag, refData, shareFor,
   stateAction, unit, type AssetId, type Blueprint, type Deployment, type Listing, type Offer, type OfferTerms,
   type OutRef, type PaymentRole, type Schedule,
 } from "./abi.js";
@@ -101,6 +101,7 @@ export class RiverseatContract {
   private readonly builder: TxBuilder;
   private readonly payment: string;
   private readonly deployment: Deployment;
+  private readonly stateDepositFloor: bigint;
   private readonly now: () => number;
 
   constructor(private readonly options: ContractOptions) {
@@ -111,6 +112,7 @@ export class RiverseatContract {
     this.payment = unit(this.deployment.payment);
     assert([deployment.primaryBps, deployment.secondaryBps].every((rate) => rate >= 0n && rate <= BPS), "Invalid deployment fee rate.");
     this.scripts = deriveScripts(options.network, this.deployment, options.blueprint);
+    this.stateDepositFloor = STATE_OUTPUT_WITH_OVERHEAD_BYTES * deployment.coinsPerUtxoByte;
     assert(this.deployment.payment.policy !== this.scripts.policy, "Payment asset must have a separate policy.");
     this.builder = new TxBuilder({ network: options.network, provider: options.provider });
     this.now = options.now ?? Date.now;
@@ -125,6 +127,7 @@ export class RiverseatContract {
     assert(t.marker.policy === this.scripts.policy && t.version === 1n &&
       serializeData(deploymentData(t.deployment)) === serializeData(deploymentData(this.deployment)) &&
       exactValue(utxo, offerValue(offer)), "The offer marker, reserve or deployment is invalid.");
+    this.validateStateDeposit(t);
     return offer;
   }
 
@@ -154,9 +157,11 @@ export class RiverseatContract {
     assert(terms.offered > 0n && terms.offered <= BPS && terms.buyIn > 0n && terms.markupBps > 0n &&
       terms.offered * fundingUnit(terms) <= MAX_ASSET_QUANTITY, "Invalid offer economic terms.");
     const params = await this.parameters();
-    const required = minimumStateDeposit(this.scripts.stateAddress, terms, params);
-    terms.deposit = input.deposit ?? required;
-    assert(terms.deposit >= required, "State deposit is below the minimum for the offer lifecycle.");
+    this.checkUtxoCalibration(params);
+    terms.deposit = input.deposit ?? this.stateDepositFloor;
+    this.validateStateDeposit(terms);
+    assert(terms.deposit >= minimumStateDeposit(this.scripts.stateAddress, terms, params),
+      "State deposit is below the current minimum for the offer lifecycle.");
     const offer: Offer = { terms, phase: { kind: "Funding" }, outstanding: 0n };
     return this.build([
       spend.pubKey({ utxo: seedRef }),
@@ -181,7 +186,7 @@ export class RiverseatContract {
       finiteWindow(this.builder, this.now(), undefined, offer.terms.schedule.fundingClose),
       stateOutput(this.scripts.stateAddress, { ...offer, outstanding }),
       ...tagged(utxo, "FundedShares", backer, unit(share), quantity),
-    ], [utxo], quantity * fundingUnit(offer.terms));
+    ], [utxo], quantity * fundingUnit(offer.terms), true, undefined, true);
   }
 
   async activate(input: UtxoInput): Promise<BuiltTx> {
@@ -195,7 +200,7 @@ export class RiverseatContract {
       stateOutput(this.scripts.stateAddress, { ...offer, phase: { kind: "Active" } }),
       ...tagged(utxo, "Principal", t.playerPayout, this.payment, t.offered * principal(t)),
       ...tagged(utxo, "PrimaryFee", t.deployment.treasury, this.payment, t.offered * primaryFee(t)),
-    ], [utxo]);
+    ], [utxo], 0n, true, undefined, true);
   }
 
   async cancel(input: UtxoInput): Promise<BuiltTx> {
@@ -229,7 +234,7 @@ export class RiverseatContract {
     assert(lot.deposit > 0n, "Listing deposit must be positive.");
     const share = unit(shareFor(lot.marker));
     assert(payer.utxos.reduce((total, utxo) => total + amount(utxo, share), 0n) >= quantity, "Insufficient tournament shares.");
-    return this.build([slot, referenceInput({ utxo: offerUtxo }), listingOutput(this.scripts.listingAddress, lot)], [], 0n, false);
+    return this.build([slot, referenceInput({ utxo: offerUtxo }), listingOutput(this.scripts.listingAddress, lot)], [], 0n, false, undefined, true);
   }
 
   async fill(listingInput: UtxoInput, offerInput: UtxoInput): Promise<BuiltTx> {
@@ -250,7 +255,7 @@ export class RiverseatContract {
       ...tagged(utxo, "SalePrice", lot.sellerPayout, this.payment, lot.price),
       ...tagged(utxo, "SecondaryFee", offer.terms.deployment.treasury, this.payment, secondary),
       ...tagged(utxo, "ListingDeposit", lot.sellerPayout, "lovelace", lot.deposit),
-    ], [utxo], lot.price + secondary);
+    ], [utxo], lot.price + secondary, true, undefined, true);
   }
 
   async withdraw(input: UtxoInput): Promise<BuiltTx> {
@@ -384,9 +389,25 @@ export class RiverseatContract {
     catch (error) { throw publicTransactionError("provider", error); }
   }
 
-  private async build(parts: TxPart[], explicit: Utxo[], debit = 0n, plutus = true, excludeAsset?: string): Promise<BuiltTx> {
+  private validateStateDeposit(terms: OfferTerms) {
+    assert(terms.deposit >= this.stateDepositFloor && terms.deposit <= MAX_ASSET_QUANTITY,
+      "State deposit is outside the supported lifecycle bounds (minimum or maximum).");
+    const largestDatum = offerData({ terms, outstanding: terms.offered, phase: {
+      kind: "Certified", grossPrize: MAX_ASSET_QUANTITY, unitPrize: prizeUnit(MAX_ASSET_QUANTITY),
+    } });
+    assert(serializeData(largestDatum).length <= 2 * MAX_STATE_DATUM_BYTES,
+      "The offer datum exceeds the supported lifecycle size.");
+  }
+
+  private checkUtxoCalibration(params: Pick<Protocol, "coinsPerUtxoSize">) {
+    assert(BigInt(params.coinsPerUtxoSize) <= this.deployment.coinsPerUtxoByte,
+      "The configured deposit calibration is below the current network coins-per-UTxO-byte.");
+  }
+
+  private async build(parts: TxPart[], explicit: Utxo[], debit = 0n, plutus = true, excludeAsset?: string, checkCalibration = false): Promise<BuiltTx> {
     const payer = await this.payer();
     const params = await this.parameters();
+    if (checkCalibration) this.checkUtxoCalibration(params);
     const normalized = parts.map((part) => part.kind === "output" ? minimumChecked(part, params) : part);
     const available = payer.utxos.filter((utxo) => !explicit.some((input) => sameRef(utxo, input)));
     const adaOnly = available.filter((utxo) =>
