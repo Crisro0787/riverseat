@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101419">
+  <title>RIVERSEAT — The on-chain market for poker action</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="shell bar">
+      <a class="brand" href="#fund" aria-label="RIVERSEAT home"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>RIVERSEAT</a>
+      <nav id="nav" aria-label="Main views">
+        <a href="#fund">Fund</a><a href="#trade">Trade</a><a href="#portfolio">Portfolio</a><a href="#settle">Settle</a>
+      </nav>
+      <div class="bar-actions">
+        <span id="network" class="network"><span></span> Preprod</span>
+        <button id="wallet" class="wallet" type="button"><span class="wallet-icon" aria-hidden="true"></span>Connect wallet</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="shell">
+    <div id="notice" class="notice" role="status" hidden></div>
+    <div id="view"></div>
+  </main>
+
+  <footer class="shell footer">
+    <span>RIVERSEAT <span class="footer-separator">/</span> Cardano testnet demo</span>
+    <span>Simulated tournaments <span class="footer-separator">·</span> Test assets only</span>
+  </footer>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head"><h2 id="dialog-title"></h2><button id="dialog-close" class="icon-button" type="button" aria-label="Close dialog">×</button></div>
+    <div id="dialog-content"></div>
+  </dialog>
+</body>
+</html>

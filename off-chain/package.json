@@ -1,7 +1,7 @@
 {
   "name": "riverseat-off-chain",
   "version": "0.0.0",
-  "description": "Off-chain GiftCard bindings for riverseat — importable as a library",
+  "description": "Off-chain RIVERSEAT bindings for riverseat — importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -28,10 +28,11 @@
     "prestart": "npm run bundle-blueprint",
     "start": "tsx src/cli.ts",
     "pretest": "npm run bundle-blueprint",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run"
   },
   "dependencies": {
     "@meshsdk/core": "2.0.1",
+    "blakejs": "1.2.1",
     "dotenv": "^16.4.0"
   },
   "devDependencies": {

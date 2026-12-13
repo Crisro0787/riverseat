@@ -185,12 +185,15 @@ probe();
 # standalone smoke test.
 INDEXER_URL="$API_URL" node integration.test.mjs
 
-# Run any off-chain or fullstack component's suite against this devnet too. Its
-# integration tests pick up INDEXER_URL and self-skip when no devnet is set.
-for component in off-chain protocol; do
-  if [ -f "../$component/Justfile" ]; then
-    echo "Running $component integration tests against the devnet ..."
-    INDEXER_URL="$API_URL" YACI_ADMIN_URL="http://localhost:10000" \
-      just -f "../$component/Justfile" test
-  fi
-done
+# Run the ledger tests once the managed devnet is ready. Require the suite
+# whenever this harness started a chain, even outside strict root test mode.
+if [ -f ../off-chain/Justfile ]; then
+  echo "Running RIVERSEAT integration tests against the devnet ..."
+  INDEXER_URL="$API_URL" YACI_ADMIN_URL="http://localhost:10000" \
+    CARDANO_INIT_REQUIRE_DEVNET=1 just -f ../off-chain/Justfile test-integration
+fi
+
+if [ -f ../protocol/Justfile ]; then
+  INDEXER_URL="$API_URL" YACI_ADMIN_URL="http://localhost:10000" \
+    just -f ../protocol/Justfile test
+fi

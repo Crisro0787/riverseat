@@ -1,0 +1,15 @@
+# Browser assets compile independently of provider credentials and the blueprint.
+build:
+    node --check src/app.js
+    @mkdir -p dist
+    @cp src/index.html src/styles.css src/app.js dist/
+
+test: build
+    node --test test/*.test.mjs
+
+dev: build
+    just -f ../off-chain/Justfile build
+    node ../off-chain/dist/demo-server.js dist
+
+clean:
+    @rm -rf dist

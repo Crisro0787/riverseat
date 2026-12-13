@@ -11,6 +11,7 @@ riverseat/
 ├── on-chain/                   # Aiken
 ├── off-chain/                  # MeshJS (TypeScript)
 ├── devnet/                     # Yaci DevKit (TypeScript)
+├── frontend/                   # Browser demo assets and startup recipe
 ├── blueprint/                  # CIP-57 Plutus blueprint (drop or build plutus.json here)
 ├── spec/                       # Protocol specification (plain Markdown)
 └── README.md
@@ -28,7 +29,7 @@ just clean    # Remove build artifacts
 
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.
 
-When a component provisions a local devnet, its `dev` writes the connection details into `.env` and the off-chain component connects to it automatically; with no local devnet it falls back to Demeter's Blockfrost-compatible API (needs `DEMETER_API_KEY`). You never wire this by hand — it follows the presence of `INDEXER_URL` in `.env`.
+When a component provisions a local devnet, its `dev` writes the connection details into `.env` and the off-chain component connects to it automatically; with no local devnet it uses externally supplied credentials for Demeter's Blockfrost-compatible API or standard Blockfrost. Select a provider with `DEMETER_API_KEY` or `BLOCKFROST_PROJECT_ID` as shown in [the off-chain environment example](off-chain/.env.example).
 
 ## On-chain: Aiken
 
@@ -41,12 +42,26 @@ just test-on-chain
 
 ## Off-chain: MeshJS
 
-The `off-chain/` directory contains the transaction building and submission logic written in TypeScript.
+The `off-chain/` directory exports `RiverseatContract` for constructing unsigned transactions from the bundled CIP-57 blueprint. Supply the deployment payment asset ID, operator key hash, treasury address, fee rates, a test wallet and a provider. Read offer and listing UTxOs with the matching deployment before building. `signAndSubmit` returns a transaction hash after submission. Use the provider to confirm it before spending its outputs.
 
 ```bash
 just build-off-chain
 just test-off-chain
 ```
+
+## Hackathon frontend
+
+From the repository root, start the browser demo with:
+
+```bash
+just -f frontend/Justfile dev
+```
+
+Open **http://127.0.0.1:4173**. The Fund, Trade, Portfolio and Settle views work in illustrative demo mode without credentials. Build the CIP-57 artifact with `just build-on-chain` before starting the frontend for live transactions.
+
+Copy [the sanitized example](frontend/.env.example) to `frontend/.env.local` or supply its values externally. Set the **test stablecoin policy ID and hex asset name**, token precision, operator key hash, treasury address and the agreed deployment fee rates. Use either a Preprod Blockfrost project ID or the Demeter Preprod key or HTTPS endpoint. A populated root loopback `INDEXER_URL` selects the local testnet for a rehearsal. The server keeps provider credentials private and prepares unsigned transactions using the MeshJS bindings. A CIP-30 wallet on the selected chain supplies signatures. Certification uses the simulated operator's own test wallet.
+
+The application verifies wallet inputs against the configured chain. Use a dedicated funded wallet with test stablecoin and a separate ADA-only collateral UTxO. Wait for the confirmed status before spending outputs from a submitted transaction.
 
 ## Devnet: Yaci DevKit
 
@@ -63,4 +78,4 @@ The active network is controlled by a single variable — `CARDANO_NETWORK` in [
 ```bash
 CARDANO_NETWORK=preview
 ```
-To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task. Public networks also require a [Demeter](https://demeter.run) API key for that network (`DEMETER_API_KEY`) — set it alongside `CARDANO_NETWORK` in `.env`.
+Set `CARDANO_NETWORK` to `preview` or `preprod` for public testnet configuration. Supply a provider credential for the chosen network through external configuration.

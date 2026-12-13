@@ -1,25 +1,11 @@
 # Protocol specification
 
-This folder holds the **specification** of riverseat: what the protocol
-does and why it is safe, written as plain text (Markdown) for people to read.
-Nothing in it is executed or built.
+[**RIVERSEAT MVP specification**](riverseat.md) defines the protocol proposed for the Cardano DevX Hackathon 2026. It covers primary funding, fixed-price secondary trading, and operator-certified settlement with simulated tournaments and test assets.
 
-Use it to design a change before writing validators, and to review changes
-against: if the code and the spec disagree, one of them is wrong.
+The [gift-card specification](giftcard.md) describes the generated cardano-init example currently implemented in the repository. Use it as a reference for the existing blueprint and transaction wiring while reviewing the RIVERSEAT design.
 
 ## Conventions
 
-- One document per protocol or feature (e.g. `giftcard.md`). Add new ones next
-  to it and list them below.
-- Each document describes **actors**, **assets**, **validators** (parameters,
-  datum, redeemer, and the rules they enforce), **transactions** (inputs,
-  outputs, mint), and the **invariants** the protocol must keep.
-- Keep the spec in step with the code: a pull request that changes a validator
-  updates its spec in the same change.
-- Formal, machine-checked specifications belong to the formal-methods
-  component, not here. This folder is the human-readable source of intent.
-
-## Documents
-
-- [`giftcard.md`](giftcard.md): the gift-card example protocol shipped with the
-  generated project. Replace it with your own protocol's spec.
+- Specifications are human-readable Markdown. The build and test recipes operate on the implementation.
+- Describe actors, assets, validators, transaction flows, invariants and acceptance criteria.
+- Read the relevant specification before changing a validator or transaction. Update the specification in the same change and flag any discrepancy between the code and protocol intent.

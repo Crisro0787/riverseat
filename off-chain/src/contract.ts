@@ -1,301 +1,454 @@
 import {
-  applyParamsToScript,
-  builtinByteString,
-  BuiltinByteString,
-  BuiltTx,
-  deserializeDatum,
-  Integer,
-  IFetcher,
-  ISubmitter,
-  List,
-  mConStr0,
-  mConStr1,
-  mint,
-  NetworkInput,
-  output,
-  outputReference,
-  resolveScriptHash,
-  spend,
-  stringToHex,
-  TxBuilder,
-  TxWallet,
-  UTxO,
+  collateral, guard, minCoin, mint, output, referenceInput, serializeData, spend, TxBuilder,
+  type BuiltTx, type Data, type NetworkInput, type OutputPart, type Protocol, type Provider,
+  type TxPart, type TxWallet, type Utxo, type UtxoInput, toUtxo,
 } from "@meshsdk/core";
+import {
+  addressData, assetAction, decodeListing, decodeOffer, deploymentData, deriveScripts, hex,
+  keyHash, listingAction, listingData, markerFor, offerData, paymentTag, refData, shareFor,
+  stateAction, unit, type AssetId, type Blueprint, type Deployment, type Listing, type Offer, type OfferTerms,
+  type OutRef, type PaymentRole, type Schedule,
+} from "./abi.js";
+import { BPS, fee, fundingUnit, listingValue, MAX_ASSET_QUANTITY, offerValue, primaryFee, principal, prizeUnit } from "./economics.js";
+import { finiteWindow, tradeWindow } from "./windows.js";
 
-import { bundledBlueprint } from "./blueprint.generated.js";
-
-// Core, framework-agnostic bindings for the GiftCard contract. This module has
-// no Node-only dependencies (no `fs`), so it is safe to import in a browser
-// frontend as well as a backend. The on-chain blueprint is bundled in at build
-// time from ../blueprint/plutus.json (see scripts/bundle-blueprint.mjs), so the
-// contract always knows its validators — consumers never supply them.
-
-/** Plutus language version the on-chain validators are compiled to. */
-export const LANGUAGE_VERSION = "V3" as const;
-
-/**
- * Shape of the CIP-57 blueprint produced by the on-chain `aiken build`. Only
- * the fields this library reads are named; the index signatures tolerate the
- * many other fields a real plutus.json carries (preamble, redeemer, datum, …).
- */
-export type Blueprint = {
-  validators: { title: string; compiledCode: string; [key: string]: unknown }[];
-  [key: string]: unknown;
+export type PublishTerms = Pick<OfferTerms, "buyIn" | "markupBps" | "offered" | "schedule"> & {
+  playerPayout?: string;
+  deposit?: bigint;
 };
 
-/** The two compiled validators the GiftCard flow needs. */
-export type GiftCardValidators = {
-  /** Compiled code of the `gift_card` minting policy. */
-  giftCard: string;
-  /** Compiled code of the `redeem` spending validator. */
-  redeem: string;
-};
-
-/** A reference to the seed UTxO that parameterises a gift card. */
-export type SeedUtxo = {
-  txHash: string;
-  outputIndex: number;
-};
-
-/**
- * The parameterised scripts and derived identifiers for a single gift card.
- * Useful on a frontend to display the policy id / script address without
- * building a transaction.
- */
-export type GiftCardScripts = {
-  giftCardScript: string;
-  policyId: string;
-  redeemScript: string;
-  redeemAddress: string;
-  /** The full asset unit (policy id + hex token name) of the gift-card token. */
-  unit: string;
-};
-
-// Aiken prefixes validator titles with their module name, e.g.
-// "giftcard.gift_card.mint". We match on the "<validator>.<purpose>" suffix so
-// the lookup is independent of the module (file) name.
-export function findValidator(blueprint: Blueprint, suffix: string): string {
-  const validator = blueprint.validators.find(
-    (v) => v.title === suffix || v.title.endsWith(`.${suffix}`),
-  );
-  if (!validator) {
-    const known = blueprint.validators.map((v) => v.title).join(", ");
-    throw new Error(
-      `Validator "${suffix}" not found in blueprint. Available: ${known}`,
-    );
-  }
-  return validator.compiledCode;
-}
-
-/** Pull the gift_card (mint) and redeem (spend) validators out of a blueprint. */
-export function getGiftCardValidators(blueprint: Blueprint): GiftCardValidators {
-  return {
-    giftCard: findValidator(blueprint, "gift_card.mint"),
-    redeem: findValidator(blueprint, "redeem.spend"),
-  };
-}
-
-/** The blueprint inlined at build time, or null if none was bundled. */
-export { bundledBlueprint };
-
-/** Whether a blueprint was bundled into this build. */
-export function hasBundledBlueprint(): boolean {
-  return bundledBlueprint !== null;
-}
-
-/**
- * The GiftCard validators bundled at build time. Throws if none was bundled —
- * build the on-chain component and run the off-chain `just build`, or pass
- * `validators` to the contract explicitly.
- */
-export function getBundledValidators(): GiftCardValidators {
-  if (bundledBlueprint === null) {
-    throw new Error(
-      "No blueprint was bundled into this build. Build the on-chain component " +
-        "(its `just build` writes ../blueprint/plutus.json), then run the " +
-        "off-chain `just build`; or pass `validators` to GiftCardContract.",
-    );
-  }
-  return getGiftCardValidators(bundledBlueprint);
-}
-
-/**
- * Where the contract reads the chain and sends transactions. Every Mesh
- * provider (BlockfrostProvider, YaciProvider, ...) is both.
- */
-export type GiftCardProvider = IFetcher & ISubmitter;
-
-/**
- * The lovelace and assets to lock in a gift card, by unit (policy id + hex
- * asset name); amounts are bigint, e.g. `{ lovelace: 5_000_000n }`.
- */
-export type GiftValue = { lovelace?: bigint } & Record<string, bigint>;
-
-export type GiftCardContractInput = {
-  /**
-   * Reads chain state (UTxOs, protocol parameters, cost models) and submits.
-   * Give a MeshWallet the same provider object: its UTxO reads are cached for
-   * 10 s, and a submit through this provider clears that cache.
-   */
-  provider: GiftCardProvider;
-  /**
-   * The network transactions are built for: "preview", "preprod", "mainnet",
-   * or a devnet's `customNetwork(...)`. Every address is checked against it.
-   */
+export type ContractOptions = {
+  provider: Provider;
   network: NetworkInput;
-  /**
-   * The wallet that pays, gets the change, and signs: a MeshWallet (backend)
-   * or a CIP-30 wallet API (frontend).
-   */
   wallet: TxWallet;
+  deployment: Deployment;
+  blueprint?: Blueprint | null;
+  /** Use the target chain's current clock. Tests can inject an isolated clock. */
+  now?: () => number;
 };
 
-export class GiftCardContract {
-  private readonly provider: GiftCardProvider;
-  private readonly wallet: TxWallet;
+function assert(check: unknown, message: string): asserts check {
+  if (!check) throw new Error(message);
+}
+
+function sameRef(a: OutRef, b: OutRef): boolean {
+  return a.txHash === b.txHash && a.outputIndex === b.outputIndex;
+}
+
+function amount(utxo: Utxo, asset: string): bigint {
+  return BigInt(utxo.value[asset] ?? 0);
+}
+
+function exactValue(utxo: Utxo, value: Record<string, bigint>): boolean {
+  return Object.keys(utxo.value).length === Object.keys(value).length &&
+    Object.entries(value).every(([asset, quantity]) => amount(utxo, asset) === quantity);
+}
+
+function inlineDatum(utxo: Utxo): string {
+  assert(utxo.datum?.type === "inline", "The UTxO must carry a RIVERSEAT inline datum.");
+  return utxo.datum.data.content;
+}
+
+function inline(data: Data) {
+  return { type: "inline", data } as const;
+}
+
+function stateOutput(address: string, offer: Offer) {
+  return output({ address, value: offerValue(offer), datum: inline(offerData(offer)), label: "offer" });
+}
+
+function listingOutput(address: string, lot: Listing) {
+  return output({ address, value: listingValue(lot), datum: inline(listingData(lot)), label: "listing" });
+}
+
+function tagged(source: OutRef, role: PaymentRole, address: string, asset: string, quantity: bigint): OutputPart[] {
+  return quantity === 0n ? [] : [
+    output({ address, value: { [asset]: quantity }, datum: inline(paymentTag(source, role)), label: role }),
+  ];
+}
+
+function validateSchedule(s: Schedule) {
+  assert(s.fundingClose >= 0n && s.fundingClose < s.tournamentStart &&
+    s.tournamentStart < s.breakStart && s.breakStart < s.breakEnd &&
+    s.breakEnd <= s.certification && s.certification <= BigInt(Number.MAX_SAFE_INTEGER), "Invalid offer schedule.");
+}
+
+export function publicTransactionError(stage: "wallet" | "provider" | "build" | "submit", error: unknown): Error {
+  // Never include a provider response, URL, auth header, transaction bytes or error cause.
+  const code = error && typeof error === "object" ? Reflect.get(error, "code") : undefined;
+  switch (code) {
+    case "UTXO_NOT_FOUND": return new Error("A transaction input is unavailable. Refresh the offer, listing and wallet UTxOs.");
+    case "INSUFFICIENT_FUNDS": {
+      const details = Reflect.get(error as object, "details") as { unit?: unknown } | undefined;
+      return new Error(details?.unit === "lovelace"
+        ? "Insufficient ADA for output top-ups, deposits or network fees."
+        : "Insufficient wallet assets for this transaction.");
+    }
+    case "INSUFFICIENT_COLLATERAL": return new Error("Insufficient separate ADA collateral.");
+    case "OUTPUT_BELOW_MIN_COIN": return new Error("An output is below the current minimum ADA requirement.");
+    case "EVALUATION_FAILED": return new Error("Script evaluation failed. Refresh chain state and check the validity window and required signers.");
+    default: return new Error({
+      wallet: "Could not read or authorize the test wallet.",
+      provider: "Could not read chain protocol parameters.",
+      build: "Could not build or evaluate the transaction. Check chain state and wallet balances.",
+      submit: "Transaction submission failed. Check whether it was accepted before retrying.",
+    }[stage]);
+  }
+}
+
+export class RiverseatContract {
+  readonly scripts;
   private readonly builder: TxBuilder;
-  private readonly giftCardCompiledCode: string;
-  private readonly redeemCompiledCode: string;
+  private readonly payment: string;
+  private readonly deployment: Deployment;
+  private readonly now: () => number;
 
-  constructor(input: GiftCardContractInput) {
-    this.provider = input.provider;
-    this.wallet = input.wallet;
-    // One builder builds every transaction. It reads protocol parameters and
-    // cost models from the provider, and works out the scripts' execution
-    // units with Mesh's local evaluator: no provider evaluation endpoint needed.
-    this.builder = new TxBuilder({ network: input.network, provider: input.provider });
-    const validators = getBundledValidators();
-    this.giftCardCompiledCode = validators.giftCard;
-    this.redeemCompiledCode = validators.redeem;
+  constructor(private readonly options: ContractOptions) {
+    const deployment = options.deployment;
+    this.deployment = { ...deployment, operator: hex(deployment.operator, 28), payment: {
+      policy: hex(deployment.payment.policy, 28), name: hex(deployment.payment.name, 0, 32),
+    } };
+    this.payment = unit(this.deployment.payment);
+    assert([deployment.primaryBps, deployment.secondaryBps].every((rate) => rate >= 0n && rate <= BPS), "Invalid deployment fee rate.");
+    this.scripts = deriveScripts(options.network, this.deployment, options.blueprint);
+    assert(this.deployment.payment.policy !== this.scripts.policy, "Payment asset must have a separate policy.");
+    this.builder = new TxBuilder({ network: options.network, provider: options.provider });
+    this.now = options.now ?? Date.now;
   }
 
-  /** Apply the (token name, seed UTxO) parameters to the one-shot mint policy. */
-  private giftCardCbor(
-    tokenNameHex: string,
-    utxoTxHash: string,
-    utxoTxId: number,
-  ): string {
-    return applyParamsToScript(
-      this.giftCardCompiledCode,
-      [builtinByteString(tokenNameHex), outputReference(utxoTxHash, utxoTxId)],
-      "JSON",
-    );
+  readOffer(input: UtxoInput): Offer {
+    const utxo = toUtxo(input);
+    assert(utxo.address === this.scripts.stateAddress, "Wrong offer state address.");
+    const offer = decodeOffer(inlineDatum(utxo));
+    const t = offer.terms;
+    shareFor(t.marker);
+    assert(t.marker.policy === this.scripts.policy && t.version === 1n &&
+      serializeData(deploymentData(t.deployment)) === serializeData(deploymentData(this.deployment)) &&
+      exactValue(utxo, offerValue(offer)), "The offer marker, reserve or deployment is invalid.");
+    return offer;
   }
 
-  /** Apply the (token name, policy id) parameters to the redeem spend script. */
-  private redeemCbor(tokenNameHex: string, policyId: string): string {
-    return applyParamsToScript(this.redeemCompiledCode, [tokenNameHex, policyId]);
+  readListing(input: UtxoInput): Listing {
+    const utxo = toUtxo(input);
+    assert(utxo.address === this.scripts.listingAddress, "Wrong listing address.");
+    const listing = decodeListing(inlineDatum(utxo));
+    assert(listing.marker.policy === this.scripts.policy && listing.quantity > 0n &&
+      listing.deposit > 0n && keyHash(listing.sellerPayout) === listing.seller &&
+      exactValue(utxo, listingValue(listing)), "The listing asset, deposit or seller is invalid.");
+    return listing;
   }
 
-  /**
-   * Derive the parameterised scripts, policy id, and redeem address for a gift
-   * card seeded by `seedUtxo`. Pure: no wallet or network access, so it is safe
-   * to call from a frontend to preview an address.
-   */
-  getScripts(tokenName: string, seedUtxo: SeedUtxo): GiftCardScripts {
-    const tokenNameHex = stringToHex(tokenName);
-    const giftCardScript = this.giftCardCbor(
-      tokenNameHex,
-      seedUtxo.txHash,
-      seedUtxo.outputIndex,
-    );
-    const policyId = resolveScriptHash(giftCardScript, LANGUAGE_VERSION);
-    const redeemScript = this.redeemCbor(tokenNameHex, policyId);
-    return {
-      giftCardScript,
-      policyId,
-      redeemScript,
-      redeemAddress: this.builder.scriptAddress({
-        code: redeemScript,
-        version: LANGUAGE_VERSION,
-      }),
-      unit: policyId + tokenNameHex,
+  async publish(seed: UtxoInput, input: PublishTerms): Promise<BuiltTx> {
+    const payer = await this.payer();
+    const seedRef = toUtxo(seed);
+    const payerKey = keyHash(payer.changeAddress);
+    assert(keyHash(seedRef.address) === payerKey && payer.utxos.some((utxo) => sameRef(utxo, seedRef)), "The publishing wallet must own the seed UTxO.");
+    const playerPayout = input.playerPayout ?? payer.changeAddress;
+    assert(keyHash(playerPayout) === payerKey, "Player payout must use the seed owner's payment key.");
+    validateSchedule(input.schedule);
+    const marker = markerFor(this.scripts.policy, seedRef);
+    const terms: OfferTerms = {
+      version: 1n, marker, player: payerKey, playerPayout, deployment: this.deployment,
+      buyIn: input.buyIn, markupBps: input.markupBps, offered: input.offered, schedule: input.schedule, deposit: 0n,
     };
+    assert(terms.offered > 0n && terms.offered <= BPS && terms.buyIn > 0n && terms.markupBps > 0n &&
+      terms.offered * fundingUnit(terms) <= MAX_ASSET_QUANTITY, "Invalid offer economic terms.");
+    const params = await this.parameters();
+    const required = minimumStateDeposit(this.scripts.stateAddress, terms, params);
+    terms.deposit = input.deposit ?? required;
+    assert(terms.deposit >= required, "State deposit is below the minimum for the offer lifecycle.");
+    const offer: Offer = { terms, phase: { kind: "Funding" }, outstanding: 0n };
+    return this.build([
+      spend.pubKey({ utxo: seedRef }),
+      guard.pubKey({ keyHash: payerKey }),
+      this.mint(assetAction("Publish", refData(seedRef)), { [marker.name]: 1n }),
+      finiteWindow(this.builder, this.now(), undefined, terms.schedule.fundingClose),
+      stateOutput(this.scripts.stateAddress, offer),
+    ], [seedRef]);
   }
 
-  /**
-   * Build a transaction that mints a unique gift-card token and locks
-   * `giftValue` at the redeem script address. Returns the built, UNSIGNED
-   * transaction: `await built.sign()` then `await built.submit()` (the wallet
-   * signs), or hand `built.tx` to your own signer.
-   */
-  createGiftCard = async (
-    tokenName: string,
-    giftValue: GiftValue,
-  ): Promise<BuiltTx> => {
-    // The one-shot policy is parameterised by a UTxO the transaction spends,
-    // so the token can never be minted again: take one of the wallet's.
-    const { utxos } = await this.builder.readPayer(this.wallet);
-    const seed = utxos[0];
-    if (seed === undefined) throw new Error("No UTxOs found in wallet");
-    const tokenNameHex = stringToHex(tokenName);
-    const { giftCardScript, redeemAddress, unit } = this.getScripts(tokenName, seed);
+  async fund(input: UtxoInput, quantity: bigint): Promise<BuiltTx> {
+    const utxo = toUtxo(input);
+    const offer = this.readOffer(utxo);
+    const backer = (await this.payer()).changeAddress;
+    const outstanding = offer.outstanding + quantity;
+    assert(offer.phase.kind === "Funding" && quantity > 0n && outstanding <= offer.terms.offered, "The funding quantity or offer phase is invalid.");
+    const share = shareFor(offer.terms.marker);
+    return this.build([
+      this.stateSpend(utxo, stateAction("Fund", quantity, addressData(backer))),
+      guard.pubKey({ address: backer }),
+      this.mint(assetAction("MintShares"), { [share.name]: quantity }),
+      finiteWindow(this.builder, this.now(), undefined, offer.terms.schedule.fundingClose),
+      stateOutput(this.scripts.stateAddress, { ...offer, outstanding }),
+      ...tagged(utxo, "FundedShares", backer, unit(share), quantity),
+    ], [utxo], quantity * fundingUnit(offer.terms));
+  }
 
-    return this.builder.build(
-      [
-        spend.pubKey({ utxo: seed, label: "seed" }),
-        mint.plutus({
-          script: { code: giftCardScript, version: LANGUAGE_VERSION },
-          redeemer: { data: mConStr0([]) },
-          assets: { [tokenNameHex]: 1n },
-        }),
-        output({
-          address: redeemAddress,
-          value: { ...giftValue, [unit]: 1n },
-          // The redeem side re-derives the scripts from this datum.
-          datum: {
-            type: "inline",
-            data: [seed.txHash, seed.outputIndex, tokenNameHex],
-          },
-          label: "giftCard",
-        }),
-      ],
-      { payer: this.wallet },
+  async activate(input: UtxoInput): Promise<BuiltTx> {
+    const utxo = toUtxo(input);
+    const offer = this.readOffer(utxo);
+    const t = offer.terms;
+    assert(offer.phase.kind === "Funding" && offer.outstanding === t.offered, "Only fully funded offers can activate.");
+    return this.build([
+      this.stateSpend(utxo, stateAction("Activate")),
+      finiteWindow(this.builder, this.now(), t.schedule.fundingClose, t.schedule.tournamentStart),
+      stateOutput(this.scripts.stateAddress, { ...offer, phase: { kind: "Active" } }),
+      ...tagged(utxo, "Principal", t.playerPayout, this.payment, t.offered * principal(t)),
+      ...tagged(utxo, "PrimaryFee", t.deployment.treasury, this.payment, t.offered * primaryFee(t)),
+    ], [utxo]);
+  }
+
+  async cancel(input: UtxoInput): Promise<BuiltTx> {
+    const utxo = toUtxo(input);
+    const offer = this.readOffer(utxo);
+    assert(offer.phase.kind === "Funding", "Only a funding offer can be cancelled.");
+    const now = this.now();
+    const start = offer.terms.schedule.tournamentStart;
+    const byPlayer = BigInt(now) < start;
+    if (byPlayer) await this.requirePayerKey(offer.terms.player);
+    return this.build([
+      this.stateSpend(utxo, stateAction("Cancel")),
+      byPlayer ? guard.pubKey({ keyHash: offer.terms.player }) : finiteWindow(this.builder, now, start),
+      stateOutput(this.scripts.stateAddress, { ...offer, phase: { kind: "Cancelled" } }),
+    ], [utxo]);
+  }
+
+  async list(input: UtxoInput, quantity: bigint, price: bigint, deposit?: bigint): Promise<BuiltTx> {
+    const offerUtxo = toUtxo(input);
+    const offer = this.readOffer(offerUtxo);
+    assert(offer.phase.kind === "Active" && quantity > 0n && quantity <= offer.outstanding &&
+      price > 0n && price <= MAX_ASSET_QUANTITY, "Invalid listing price, quantity or offer phase.");
+    const payer = await this.payer();
+    const lot: Listing = {
+      marker: offer.terms.marker, quantity, price, deposit: 0n,
+      seller: keyHash(payer.changeAddress), sellerPayout: payer.changeAddress,
+    };
+    const slot = tradeWindow(this.builder, this.now(), offer.terms.schedule);
+    const params = await this.parameters();
+    lot.deposit = deposit ?? depositFloor((value) => listingOutput(this.scripts.listingAddress, { ...lot, deposit: value }), params);
+    assert(lot.deposit > 0n, "Listing deposit must be positive.");
+    const share = unit(shareFor(lot.marker));
+    assert(payer.utxos.reduce((total, utxo) => total + amount(utxo, share), 0n) >= quantity, "Insufficient tournament shares.");
+    return this.build([slot, referenceInput({ utxo: offerUtxo }), listingOutput(this.scripts.listingAddress, lot)], [], 0n, false);
+  }
+
+  async fill(listingInput: UtxoInput, offerInput: UtxoInput): Promise<BuiltTx> {
+    const utxo = toUtxo(listingInput);
+    const ref = toUtxo(offerInput);
+    const lot = this.readListing(utxo);
+    const offer = this.readOffer(ref);
+    assert(offer.phase.kind === "Active" && unit(offer.terms.marker) === unit(lot.marker) &&
+      lot.quantity <= offer.outstanding && lot.price > 0n, "Listing and active offer do not match.");
+    const buyer = (await this.payer()).changeAddress;
+    const secondary = fee(lot.price, offer.terms.deployment.secondaryBps);
+    return this.build([
+      this.listingSpend(utxo, listingAction("Fill", addressData(buyer))),
+      guard.pubKey({ address: buyer }),
+      referenceInput({ utxo: ref }),
+      tradeWindow(this.builder, this.now(), offer.terms.schedule),
+      ...tagged(utxo, "BoughtShares", buyer, unit(shareFor(lot.marker)), lot.quantity),
+      ...tagged(utxo, "SalePrice", lot.sellerPayout, this.payment, lot.price),
+      ...tagged(utxo, "SecondaryFee", offer.terms.deployment.treasury, this.payment, secondary),
+      ...tagged(utxo, "ListingDeposit", lot.sellerPayout, "lovelace", lot.deposit),
+    ], [utxo], lot.price + secondary);
+  }
+
+  async withdraw(input: UtxoInput): Promise<BuiltTx> {
+    const utxo = toUtxo(input);
+    const lot = this.readListing(utxo);
+    await this.requirePayerKey(lot.seller);
+    return this.build([
+      this.listingSpend(utxo, listingAction("Withdraw")),
+      guard.pubKey({ keyHash: lot.seller }),
+      ...tagged(utxo, "WithdrawnShares", lot.sellerPayout, unit(shareFor(lot.marker)), lot.quantity),
+      ...tagged(utxo, "ListingDeposit", lot.sellerPayout, "lovelace", lot.deposit),
+    ], [utxo]);
+  }
+
+  /** A native transfer carries the bearer rights and uses no marketplace window or fee. */
+  async transferShares(marker: AssetId, recipient: string, quantity: bigint): Promise<BuiltTx> {
+    assert(hex(marker.policy, 28) === this.scripts.policy && quantity > 0n && quantity <= BPS, "Invalid share transfer.");
+    keyHash(recipient);
+    const share = unit(shareFor(marker));
+    const payer = await this.payer();
+    assert(payer.utxos.reduce((sum, utxo) => sum + amount(utxo, share), 0n) >= quantity, "Insufficient tournament shares.");
+    return this.build([output({ address: recipient, value: { [share]: quantity }, label: "shareTransfer" })], [], 0n, false);
+  }
+
+  async certify(input: UtxoInput, grossPrize: bigint): Promise<BuiltTx> {
+    const utxo = toUtxo(input);
+    const offer = this.readOffer(utxo);
+    assert(offer.phase.kind === "Active" && grossPrize >= 0n && grossPrize <= MAX_ASSET_QUANTITY, "Invalid certification phase or prize.");
+    await this.requirePayerKey(offer.terms.deployment.operator);
+    const unitPrize = prizeUnit(grossPrize);
+    return this.build([
+      this.stateSpend(utxo, stateAction("Certify", grossPrize)),
+      guard.pubKey({ keyHash: offer.terms.deployment.operator }),
+      finiteWindow(this.builder, this.now(), offer.terms.schedule.certification),
+      stateOutput(this.scripts.stateAddress, { ...offer, phase: { kind: "Certified", grossPrize, unitPrize } }),
+      ...tagged(utxo, "PlayerPrize", offer.terms.playerPayout, this.payment, grossPrize - offer.outstanding * unitPrize),
+    ], [utxo], grossPrize);
+  }
+
+  refund(input: UtxoInput, quantity: bigint): Promise<BuiltTx> {
+    return this.redeem(input, "Refund", quantity);
+  }
+
+  claim(input: UtxoInput, quantity: bigint): Promise<BuiltTx> {
+    return this.redeem(input, "Claim", quantity);
+  }
+
+  async close(input: UtxoInput): Promise<BuiltTx> {
+    const utxo = toUtxo(input);
+    const offer = this.readOffer(utxo);
+    assert(offer.phase.kind === "Cancelled" && offer.outstanding === 0n, "Only empty cancelled offers can close directly.");
+    return this.build([
+      this.stateSpend(utxo, stateAction("Close")),
+      this.mint(assetAction("BurnMarker"), { [offer.terms.marker.name]: -1n }),
+      ...tagged(utxo, "StateDeposit", offer.terms.playerPayout, "lovelace", offer.terms.deposit),
+    ], [utxo]);
+  }
+
+  async signAndSubmit(tx: BuiltTx): Promise<string> {
+    try {
+      const wallet = this.options.wallet;
+      assert(typeof wallet.signTx === "function", "Wallet cannot sign.");
+      await tx.sign({ signers: { signTx: wallet.signTx.bind(wallet) } });
+    }
+    catch (error) { throw publicTransactionError("wallet", error); }
+    try { await tx.submit(); return tx.txHash; }
+    catch (error) { throw publicTransactionError("submit", error); }
+  }
+
+  private async redeem(input: UtxoInput, action: "Refund" | "Claim", quantity: bigint): Promise<BuiltTx> {
+    const utxo = toUtxo(input);
+    const offer = this.readOffer(utxo);
+    const remaining = offer.outstanding - quantity;
+    const phase = offer.phase;
+    assert(quantity > 0n && remaining >= 0n &&
+      (action === "Refund" ? phase.kind === "Cancelled" : phase.kind === "Certified"), "Invalid redemption quantity or offer phase.");
+    const payer = await this.payer();
+    const holder = payer.changeAddress;
+    const holderKey = keyHash(holder);
+    const share = shareFor(offer.terms.marker);
+    const shareUnit = unit(share);
+    const held: Utxo[] = [];
+    let total = 0n;
+    for (const candidate of payer.utxos) {
+      if (amount(candidate, shareUnit) === 0n || keyHash(candidate.address) !== holderKey) continue;
+      held.push(candidate);
+      total += amount(candidate, shareUnit);
+      if (total >= quantity) break;
+    }
+    assert(total >= quantity, "Insufficient wallet-held tournament shares.");
+    const terminal = remaining === 0n;
+    const perShare = phase.kind === "Certified" ? phase.unitPrize : fundingUnit(offer.terms);
+    return this.build([
+      this.stateSpend(utxo, stateAction(action, quantity, addressData(holder))),
+      ...held.map((input) => spend.pubKey({ utxo: input })),
+      guard.pubKey({ keyHash: holderKey }),
+      this.mint(assetAction("BurnShares"), {
+        [share.name]: -quantity, ...(terminal ? { [offer.terms.marker.name]: -1n } : {}),
+      }),
+      ...(terminal
+        ? tagged(utxo, "StateDeposit", offer.terms.playerPayout, "lovelace", offer.terms.deposit)
+        : [stateOutput(this.scripts.stateAddress, { ...offer, outstanding: remaining })]),
+      ...tagged(utxo, action === "Refund" ? "RefundPayment" : "ClaimPayment", holder, this.payment, quantity * perShare),
+      ...tagged(utxo, "ShareChange", holder, shareUnit, total - quantity),
+    ], [utxo, ...held], 0n, true, shareUnit);
+  }
+
+  private stateSpend(utxo: Utxo, data: Data) {
+    return spend.plutus({ utxo, script: this.scripts.state, datum: "inline", redeemer: { data } });
+  }
+
+  private listingSpend(utxo: Utxo, data: Data) {
+    return spend.plutus({ utxo, script: this.scripts.listing, datum: "inline", redeemer: { data } });
+  }
+
+  private mint(data: Data, assets: Record<string, bigint>) {
+    return mint.plutus({ script: this.scripts.asset, redeemer: { data }, assets });
+  }
+
+  private async requirePayerKey(expected: string) {
+    assert(keyHash((await this.payer()).changeAddress) === expected, "This action requires the authorized role wallet.");
+  }
+
+  private async payer() {
+    try { return await this.builder.readPayer(this.options.wallet); }
+    catch (error) { throw publicTransactionError("wallet", error); }
+  }
+
+  private async parameters() {
+    try { return (await this.builder.chain()).params; }
+    catch (error) { throw publicTransactionError("provider", error); }
+  }
+
+  private async build(parts: TxPart[], explicit: Utxo[], debit = 0n, plutus = true, excludeAsset?: string): Promise<BuiltTx> {
+    const payer = await this.payer();
+    const params = await this.parameters();
+    const normalized = parts.map((part) => part.kind === "output" ? minimumChecked(part, params) : part);
+    const available = payer.utxos.filter((utxo) => !explicit.some((input) => sameRef(utxo, input)));
+    const adaOnly = available.filter((utxo) =>
+      Object.keys(utxo.value).length === 1 && amount(utxo, "lovelace") > 0n
     );
-  };
+    assert(!plutus || adaOnly.length > 0, "A separate ADA-only collateral UTxO is required.");
+    const candidates: (Utxo | undefined)[] = plutus
+      ? adaOnly.sort((a, b) => amount(a, "lovelace") < amount(b, "lovelace") ? -1
+        : amount(a, "lovelace") > amount(b, "lovelace") ? 1 : 0)
+      : [undefined];
+    const eligible = available.filter((utxo) => !excludeAsset || !amount(utxo, excludeAsset));
+    const explicitWalletInputs = explicit.filter((utxo) => payer.utxos.some((own) => sameRef(utxo, own)));
+    const walletStable = [...eligible, ...explicitWalletInputs].reduce((sum, utxo) => sum + amount(utxo, this.payment), 0n);
+    assert(walletStable >= debit, "Insufficient configured stablecoin balance.");
+    for (const reserve of candidates) {
+      const usable = eligible.filter((utxo) => !reserve || !sameRef(utxo, reserve));
+      try {
+        return await this.builder.build([...normalized, ...(reserve ? [collateral({ utxo: reserve })] : [])], {
+          payer,
+          topUpCollateral: false,
+          canSelect: (utxo) => usable.some((candidate) => sameRef(candidate, utxo)),
+        });
+      } catch (error) {
+        if (!reserve || !error || typeof error !== "object" || Reflect.get(error, "code") !== "INSUFFICIENT_COLLATERAL") {
+          throw publicTransactionError("build", error);
+        }
+      }
+    }
+    throw new Error("Insufficient separate ADA collateral.");
+  }
+}
 
-  /**
-   * Build a transaction that burns a gift-card token and releases the locked
-   * assets to the wallet. `giftCardUtxo` is the UTxO sitting at the redeem
-   * script address (see `getGiftCardUtxo`). Returns the built, UNSIGNED
-   * transaction, as `createGiftCard` does.
-   */
-  redeemGiftCard = async (giftCardUtxo: UTxO): Promise<BuiltTx> => {
-    const inlineDatum = deserializeDatum<List>(
-      giftCardUtxo.output.plutusData!,
-    ).list;
-    const paramTxHash = (inlineDatum[0] as BuiltinByteString).bytes;
-    const paramTxId = Number((inlineDatum[1] as Integer).int);
-    const tokenNameHex = (inlineDatum[2] as BuiltinByteString).bytes;
+function minimumChecked(part: OutputPart, params: Pick<Protocol, "coinsPerUtxoSize">): OutputPart {
+  const minimum = minCoin(part, params);
+  const coin = BigInt(part.output.amount.coin ?? 0);
+  if (coin >= minimum) return part;
+  if (part.label === "offer" || part.label === "listing") {
+    throw new Error("The fixed script deposit is below the current minimum ADA requirement.");
+  }
+  return { ...part, output: { ...part.output, amount: { ...part.output.amount, coin: minimum.toString() } } };
+}
 
-    const giftCardScript = this.giftCardCbor(tokenNameHex, paramTxHash, paramTxId);
-    const policyId = resolveScriptHash(giftCardScript, LANGUAGE_VERSION);
-    const redeemScript = this.redeemCbor(tokenNameHex, policyId);
+function depositFloor(makeOutput: (deposit: bigint) => OutputPart, params: Pick<Protocol, "coinsPerUtxoSize">): bigint {
+  let deposit = 1n;
+  for (;;) {
+    const required = minCoin(makeOutput(deposit), params);
+    if (required <= deposit) return deposit;
+    deposit = required;
+  }
+}
 
-    return this.builder.build(
-      [
-        spend.plutus({
-          utxo: giftCardUtxo,
-          script: { code: redeemScript, version: LANGUAGE_VERSION },
-          redeemer: { data: "" },
-          label: "giftCard",
-        }),
-        mint.plutus({
-          script: { code: giftCardScript, version: LANGUAGE_VERSION },
-          redeemer: { data: mConStr1([]) },
-          assets: { [tokenNameHex]: -1n },
-        }),
-      ],
-      { payer: this.wallet },
-    );
-  };
-
-  /**
-   * Find the gift-card UTxO produced by a `createGiftCard` transaction: the
-   * output carrying an inline datum (the one locked at the redeem address).
-   */
-  getGiftCardUtxo = async (txHash: string): Promise<UTxO | undefined> => {
-    const utxos = await this.provider.fetchUTxOs(txHash);
-    return utxos.find((u) => u.output.plutusData !== undefined);
-  };
+export function minimumStateDeposit(address: string, terms: OfferTerms, params: Pick<Protocol, "coinsPerUtxoSize">): bigint {
+  // Size both a fully funded reserve and a maximum-size certified result. The
+  // same fixed deposit is carried unchanged throughout the offer lifecycle.
+  const phases: Offer["phase"][] = [
+    { kind: "Funding" },
+    { kind: "Certified", grossPrize: MAX_ASSET_QUANTITY, unitPrize: prizeUnit(MAX_ASSET_QUANTITY) },
+  ];
+  return phases.reduce((largest, phase) => {
+    const needed = depositFloor((deposit) => stateOutput(address, {
+      terms: { ...terms, deposit }, phase, outstanding: terms.offered,
+    }), params);
+    return largest > needed ? largest : needed;
+  }, 0n);
 }
